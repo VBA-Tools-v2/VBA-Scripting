@@ -31,10 +31,10 @@ Option Explicit
 ' Windows API Headers
 ' --------------------------------------------- '
 
-#If Not Mac And Not UseScriptingTextStreamIfAvailable Then
-
-Private Declare PtrSafe Sub ByteCopyMemory Lib "kernel32" Alias "RtlMoveMemory" (Dest As Any, Source As Any, ByVal Count As Long)
-
+#If Mac Then
+    Private Declare PtrSafe Function ByteCopyMemory Lib "/usr/lib/libc++.dylib" Alias "memmove" (ByRef Dest As Any, ByRef Source As Any, ByVal Length As Long) As LongPtr
+#ElseIf Not UseScriptingTextStreamIfAvailable Then
+    Private Declare PtrSafe Sub ByteCopyMemory Lib "kernel32" Alias "RtlMoveMemory" (ByRef Dest As Any, ByRef Source As Any, ByVal Length As Long)
 #End If
 
 ' --------------------------------------------- '
@@ -112,11 +112,21 @@ End Property
 ''
 Public Property Get Column() As Long
 #If Mac Or Not UseScriptingTextStreamIfAvailable Then
-    If This.Format = TristateTrue Then
+    
+    Select Case This.Format
+    Case Tristate.TristateTrue
         Column = Application.WorksheetFunction.RoundUp(This.ColumnNo / 2, 0)
-    Else
+    Case Tristate.TristateUtf8
+        Dim txt_Long As Long
+        Dim txt_Byte As Byte
+        Column = 1
+        For txt_Long = 1 To This.ColumnNo - 1
+            txt_Byte = This.FileLines(This.LineNo)(txt_Long)
+            If txt_Byte < 128 Or txt_Byte > 191 Then Column = Column + 1 ' Not a continuation byte (128-191): starts a character.
+        Next txt_Long
+    Case Else
         Column = This.ColumnNo
-    End If
+    End Select
 #Else
     Column = This.TextStream.Column
 #End If
@@ -179,23 +189,31 @@ Public Function Read(ByVal Characters As Long) As String
     Dim txt_Read() As Byte
     Dim txt_Long As Long
     
-    txt_CharsToRead = Characters * VBA.IIf(This.Format = TristateTrue, 2, 1)
-    
-    ReDim txt_Read(1 To txt_CharsToRead)
-    txt_CharsRead = 0
-    Do Until txt_CharsRead = txt_CharsToRead
-        ' Read characters from current line.
-        For txt_Long = This.ColumnNo To UBound(This.FileLines(This.LineNo))
-            txt_Read(txt_CharsRead + 1) = This.FileLines(This.LineNo)(txt_Long)
-            txt_CharsRead = txt_CharsRead + 1
-            If txt_CharsRead = txt_CharsToRead Then Exit For
-        Next txt_Long
-        ' Update column number, then move to next line if at the end.
-        This.ColumnNo = txt_Long + 1
-        If AtEndOfStream Then: This.ColumnNo = This.ColumnNo - 1: Exit Do
-        If This.ColumnNo > UBound(This.FileLines(This.LineNo)) Then Me.SkipLine
-    Loop
-    Read = VBA.Replace(txtstr_ByteArrayToString(txt_Read), VBA.Chr$(0), vbNullString)
+    Select Case This.Format
+    Case Tristate.TristateUtf8
+        ' Variable width (1-4 bytes per character): walk the bytes character by character.
+        txt_Read = txtstr_AdvanceUtf8(Characters)
+        Read = txtstr_ByteArrayToString(txt_Read)
+    Case Else
+        ' Fixed width (ANSI: 1 byte, UTF-16: 2 bytes per character).
+        txt_CharsToRead = Characters * VBA.IIf(This.Format = TristateTrue, 2, 1)
+        
+        ReDim txt_Read(1 To txt_CharsToRead)
+        txt_CharsRead = 0
+        Do Until txt_CharsRead = txt_CharsToRead
+            ' Read characters from current line.
+            For txt_Long = This.ColumnNo To UBound(This.FileLines(This.LineNo))
+                txt_Read(txt_CharsRead + 1) = This.FileLines(This.LineNo)(txt_Long)
+                txt_CharsRead = txt_CharsRead + 1
+                If txt_CharsRead = txt_CharsToRead Then Exit For
+            Next txt_Long
+            ' Update column number, then move to next line if at the end.
+            This.ColumnNo = txt_Long + 1
+            If AtEndOfStream Then: This.ColumnNo = This.ColumnNo - 1: Exit Do
+            If This.ColumnNo > UBound(This.FileLines(This.LineNo)) Then Me.SkipLine
+        Loop
+        Read = VBA.Replace(txtstr_ByteArrayToString(txt_Read), VBA.Chr$(0), vbNullString)
+    End Select
 #Else
     Read = This.TextStream.Read(Characters)
 #End If
@@ -303,19 +321,26 @@ Public Sub Skip(ByVal Characters As Long)
     Dim txt_CharsToRead As Long
     Dim txt_CharsSkipped As Long
     Dim txt_Long As Long
-    txt_CharsToRead = Characters * VBA.IIf(This.Format = TristateTrue, 2, 1)
-    txt_CharsSkipped = 0
     
-    
-    Do Until txt_CharsSkipped = txt_CharsToRead
-        For txt_Long = This.ColumnNo To UBound(This.FileLines(This.LineNo))
-            txt_CharsSkipped = txt_CharsSkipped + 1
-            If txt_CharsSkipped = txt_CharsToRead Then Exit For
-        Next txt_Long
-        This.ColumnNo = txt_Long + 1
-        If AtEndOfStream Then: This.ColumnNo = This.ColumnNo - 1: Exit Do
-        If This.ColumnNo > UBound(This.FileLines(This.LineNo)) Then Me.SkipLine
-    Loop
+    Select Case This.Format
+    Case Tristate.TristateUtf8
+        ' Variable width (1-4 bytes per character): walk the bytes character by character, discarding them.
+        txtstr_AdvanceUtf8 Characters
+    Case Else
+        ' Fixed width (ANSI: 1 byte, UTF-16: 2 bytes per character).
+        txt_CharsToRead = Characters * VBA.IIf(This.Format = TristateTrue, 2, 1)
+        txt_CharsSkipped = 0
+        
+        Do Until txt_CharsSkipped = txt_CharsToRead
+            For txt_Long = This.ColumnNo To UBound(This.FileLines(This.LineNo))
+                txt_CharsSkipped = txt_CharsSkipped + 1
+                If txt_CharsSkipped = txt_CharsToRead Then Exit For
+            Next txt_Long
+            This.ColumnNo = txt_Long + 1
+            If AtEndOfStream Then: This.ColumnNo = This.ColumnNo - 1: Exit Do
+            If This.ColumnNo > UBound(This.FileLines(This.LineNo)) Then Me.SkipLine
+        Loop
+    End Select
 #Else
     This.TextStream.Skip Characters
 #End If
@@ -403,46 +428,86 @@ End Sub
 ' ============================================= '
 
 #If Mac Or Not UseScriptingTextStreamIfAvailable Then
+
 ''
-' Removes BOM from the start of Unicode Byte Array.
+' Advances the read position by up to `Characters` UTF-8 characters (a lead byte plus its continuation bytes),
+' moving onto following lines as required. Stops early at the end of the stream.
+'
+' NOTE: A 4-byte sequence (code point above U+FFFF) counts as one character here, but decodes to two UTF-16 units.
+'
+' @method txtstr_AdvanceUtf8
+' @param {Long} Characters | Number of characters to advance by.
+' @return {Byte()} | Bytes passed over (unallocated if none).
+''
+Private Function txtstr_AdvanceUtf8(ByVal Characters As Long) As Byte()
+    Dim txt_Bytes() As Byte
+    Dim txt_Count As Long
+    Dim txt_Chars As Long
+    Dim txt_Byte As Byte
+    
+    If Characters < 1 Then Exit Function
+    ReDim txt_Bytes(1 To Characters * 4)                                ' Max 4 bytes per valid character.
+    Do Until Me.AtEndOfStream
+        If This.ColumnNo > UBound(This.FileLines(This.LineNo)) Then
+            Me.SkipLine                                                 ' Past the end of a line (not the last), move to the next.
+        Else
+            txt_Byte = This.FileLines(This.LineNo)(This.ColumnNo)
+            If txt_Byte < 128 Or txt_Byte > 191 Then                    ' Not a continuation byte (128-191): a new character starts here.
+                If txt_Chars = Characters Then Exit Do
+                txt_Chars = txt_Chars + 1
+            End If
+            If txt_Count = UBound(txt_Bytes) Then ReDim Preserve txt_Bytes(1 To txt_Count * 2) ' Malformed input (stray continuation bytes).
+            txt_Count = txt_Count + 1
+            txt_Bytes(txt_Count) = txt_Byte
+            This.ColumnNo = This.ColumnNo + 1
+        End If
+    Loop
+    
+    If txt_Count > 0 Then
+        ReDim Preserve txt_Bytes(1 To txt_Count)
+        txtstr_AdvanceUtf8 = txt_Bytes
+    End If
+End Function
+
+''
+' Removes BOM from the start of a Unicode (UTF-16) or UTF-8 Byte Array.
+'
+' UTF-16 BOM: 255 254
+' UTF-8 BOM:  239 187 191
 '
 ' @method txtstr_RemoveBOM
 ' @param {Byte} Bytes | Byte array to remove BOM from.
 ' @return {Byte}
 ''
 Private Function txtstr_RemoveBOM(ByRef Bytes() As Byte) As Byte()
-    If Not StrPtr(Bytes) = 0 Then
-        If UBound(Bytes) > 1 Then
-            ' Check for BOM & remove if necessary.
-            If Bytes(1) = 255 And Bytes(2) = 254 Then
-                Dim txt_Return() As Byte
-                Dim txt_Length As Long
-                Dim txt_Long As Long
-                txt_Length = UBound(Bytes) ' Get length of byte array.
-                
-                If txt_Length = 2 Then
-                    ' If array only has the BOM, return empty byte array.
-                    txtstr_RemoveBOM = txt_Return
-                Else
-                    ' Recreate source bytes without BOM.
-                    ReDim txt_Return(1 To txt_Length - 2)
-                    For txt_Long = 3 To txt_Length
-                        txt_Return(txt_Long - 2) = Bytes(txt_Long)
-                    Next txt_Long
-                    ' Return modified bytes.
-                    txtstr_RemoveBOM = txt_Return
-                End If
-            Else
-                ' Return original bytes
-                txtstr_RemoveBOM = Bytes
-            End If
-        Else
-            ' Return original bytes
-            txtstr_RemoveBOM = Bytes
-        End If
+    Dim txt_Return() As Byte
+    Dim txt_Length As Long
+    Dim txt_BOMLength As Long
+    Dim txt_Long As Long
+    
+    ' Return original bytes, unless a BOM is found below.
+    txtstr_RemoveBOM = Bytes
+    If StrPtr(Bytes) = 0 Then Exit Function ' Empty file.
+    txt_Length = UBound(Bytes)              ' Get length of byte array.
+    
+    ' Check for BOM matching the file format.
+    If This.Format = TristateTrue And txt_Length >= 2 Then
+        If Bytes(1) = 255 And Bytes(2) = 254 Then txt_BOMLength = 2
+    ElseIf This.Format = TristateUtf8 And txt_Length >= 3 Then
+        If Bytes(1) = 239 And Bytes(2) = 187 And Bytes(3) = 191 Then txt_BOMLength = 3
+    End If
+    If txt_BOMLength = 0 Then Exit Function ' No BOM.
+    
+    If txt_Length = txt_BOMLength Then
+        ' If array only has the BOM, return empty byte array.
+        txtstr_RemoveBOM = txt_Return
     Else
-        ' Return original bytes
-        txtstr_RemoveBOM = Bytes
+        ' Recreate source bytes without BOM.
+        ReDim txt_Return(1 To txt_Length - txt_BOMLength)
+        For txt_Long = txt_BOMLength + 1 To txt_Length
+            txt_Return(txt_Long - txt_BOMLength) = Bytes(txt_Long)
+        Next txt_Long
+        txtstr_RemoveBOM = txt_Return
     End If
 End Function
 
@@ -470,7 +535,7 @@ Private Sub txtstr_BytesToLineBytes(ByRef FileBytes() As Byte, ByRef LineBytes()
             ReDim Preserve txt_LineBytes(1 To txt_ByteNo - txt_LineBreakStampNo)
             txt_LineBytes(txt_ByteNo - txt_LineBreakStampNo) = FileBytes(txt_ByteNo)
             Select Case This.Format
-            Case Tristate.TristateFalse ' ASCII
+            Case Tristate.TristateFalse, Tristate.TristateUtf8 ' ANSI / UTF-8
                 Select Case FileBytes(txt_ByteNo)
                 Case 13 ' Possibly a carriage return(CR)(13) by itself, but need to check next character to see if it is a CR LF(13+10).
                     If txt_ByteNo < UBound(FileBytes) Then
@@ -551,6 +616,9 @@ Private Function txtstr_ByteArrayToString(ByRef Bytes() As Byte) As String
         If (txt_Length Mod 2) Then txt_Length = txt_Length - 1                      ' Account for terminating null
         txtstr_ByteArrayToString = VBA.String$(txt_Length / 2, 0)                   ' Set up a buffer to recieve the string.
         ByteCopyMemory ByVal StrPtr(txtstr_ByteArrayToString), Bytes(1), txt_Length ' Copy to string.
+    Case Tristate.TristateUtf8
+        If txt_Length < 1 Then Exit Function                                        ' Empty/unallocated line.
+        txtstr_ByteArrayToString = txtstr_Utf8BytesToString(Bytes)
     End Select
 End Function
 
@@ -574,9 +642,128 @@ Private Function txtstr_StringToByteArray(ByVal Text As String) As Byte()
         If txt_Length = 0 Then Exit Function                        ' Exit if empty.
         ReDim txt_Bytes(txt_Length - 1)                             ' Set up a buffer to recieve bytes.
         ByteCopyMemory txt_Bytes(0), ByVal StrPtr(Text), txt_Length ' Copy characters from string to byte array.
+    Case Tristate.TristateUtf8
+        txt_Bytes = txtstr_StringToUtf8Bytes(Text)
     End Select
     
     txtstr_StringToByteArray = txt_Bytes
+End Function
+
+''
+' Convert string to UTF-8 bytes (incl. surrogate pairs).
+' Copied from VBA-Web `WebHelpers.StringToUtf8Bytes`.
+'
+' @method txtstr_StringToUtf8Bytes
+' @param {String} Text
+' @return {Byte()} | Empty array for an empty string.
+''
+Private Function txtstr_StringToUtf8Bytes(Text As String) As Byte()
+    If VBA.Len(Text) = 0 Then: txtstr_StringToUtf8Bytes = vbNullString: Exit Function ' Return empty but allocated byte array (UBound = -1).
+    
+    Dim txt_Bytes() As Byte
+    Dim txt_Code As Long
+    Dim txt_Low As Long
+    Dim txt_Index As Long
+    Dim txt_Count As Long
+    
+    ReDim txt_Bytes(0 To VBA.Len(Text) * 3 - 1) ' Max 3 bytes per UTF-16 unit (a surrogate pair is 2 units -> 4 bytes).
+    txt_Index = 1
+    Do While txt_Index <= VBA.Len(Text)
+        txt_Code = VBA.AscW(VBA.Mid$(Text, txt_Index, 1)) And &HFFFF&
+        If (txt_Code >= &HD800&) And (txt_Code <= &HDBFF&) And (txt_Index < VBA.Len(Text)) Then
+            txt_Low = VBA.AscW(VBA.Mid$(Text, txt_Index + 1, 1)) And &HFFFF&
+            If (txt_Low >= &HDC00&) And (txt_Low <= &HDFFF&) Then
+                txt_Code = &H10000 + (txt_Code - &HD800&) * &H400& + (txt_Low - &HDC00&)
+                txt_Index = txt_Index + 1
+            End If
+        End If
+        Select Case txt_Code
+        Case Is < &H80&
+            txt_Bytes(txt_Count) = txt_Code
+            txt_Count = txt_Count + 1
+        Case Is < &H800&
+            txt_Bytes(txt_Count) = &HC0 Or (txt_Code \ &H40&)
+            txt_Bytes(txt_Count + 1) = &H80 Or (txt_Code And &H3F&)
+            txt_Count = txt_Count + 2
+        Case Is < &H10000
+            txt_Bytes(txt_Count) = &HE0 Or (txt_Code \ &H1000&)
+            txt_Bytes(txt_Count + 1) = &H80 Or ((txt_Code \ &H40&) And &H3F&)
+            txt_Bytes(txt_Count + 2) = &H80 Or (txt_Code And &H3F&)
+            txt_Count = txt_Count + 3
+        Case Else
+            txt_Bytes(txt_Count) = &HF0 Or (txt_Code \ &H40000)
+            txt_Bytes(txt_Count + 1) = &H80 Or ((txt_Code \ &H1000&) And &H3F&)
+            txt_Bytes(txt_Count + 2) = &H80 Or ((txt_Code \ &H40&) And &H3F&)
+            txt_Bytes(txt_Count + 3) = &H80 Or (txt_Code And &H3F&)
+            txt_Count = txt_Count + 4
+        End Select
+        txt_Index = txt_Index + 1
+    Loop
+    ReDim Preserve txt_Bytes(0 To txt_Count - 1)
+    txtstr_StringToUtf8Bytes = txt_Bytes
+End Function
+
+''
+' Convert UTF-8 bytes to string (incl. 4-byte sequences -> surrogate pairs).
+' Invalid or truncated sequences decode to U+FFFD (replacement character), one per invalid byte.
+' Copied from VBA-Web `WebHelpers.Utf8BytesToString`.
+'
+' @method txtstr_Utf8BytesToString
+' @param {Byte()} Bytes | Must be allocated (an empty array is fine).
+' @return {String} | Empty string for an empty array.
+''
+Private Function txtstr_Utf8BytesToString(Bytes() As Byte) As String
+    Dim txt_Index As Long
+    Dim txt_Next As Long
+    Dim txt_Count As Long
+    Dim txt_Code As Long
+    Dim txt_Extra As Long
+    Dim txt_Min As Long
+    Dim txt_Valid As Boolean
+    
+    txtstr_Utf8BytesToString = VBA.Space$(UBound(Bytes) - LBound(Bytes) + 1) ' Never more UTF-16 units than bytes.
+    txt_Index = LBound(Bytes)
+    Do While txt_Index <= UBound(Bytes)
+        ' Lead byte: payload bits, continuation byte count & minimum code point (rejects overlong forms).
+        Select Case Bytes(txt_Index)
+        Case Is < &H80
+            txt_Code = Bytes(txt_Index): txt_Extra = 0: txt_Min = 0
+        Case &HC2 To &HDF
+            txt_Code = Bytes(txt_Index) And &H1F: txt_Extra = 1: txt_Min = &H80
+        Case &HE0 To &HEF
+            txt_Code = Bytes(txt_Index) And &HF: txt_Extra = 2: txt_Min = &H800
+        Case &HF0 To &HF4
+            txt_Code = Bytes(txt_Index) And &H7: txt_Extra = 3: txt_Min = &H10000
+        Case Else
+            txt_Extra = -1 ' Stray continuation byte, or invalid lead (C0, C1, F5-FF).
+        End Select
+        
+        ' Continuation bytes.
+        txt_Valid = (txt_Extra >= 0) And (txt_Index + txt_Extra <= UBound(Bytes))
+        For txt_Next = 1 To txt_Extra
+            If Not txt_Valid Then Exit For
+            If (Bytes(txt_Index + txt_Next) And &HC0) <> &H80 Then
+                txt_Valid = False
+            Else
+                txt_Code = (txt_Code * &H40) Or (Bytes(txt_Index + txt_Next) And &H3F)
+            End If
+        Next txt_Next
+        If txt_Valid Then txt_Valid = (txt_Code >= txt_Min) And (txt_Code <= &H10FFFF) And Not (txt_Code >= &HD800& And txt_Code <= &HDFFF&)
+        If Not txt_Valid Then txt_Code = &HFFFD&: txt_Extra = 0 ' Replace & resync on the next byte.
+        
+        ' Emit as UTF-16.
+        If txt_Code >= &H10000 Then
+            txt_Code = txt_Code - &H10000
+            Mid$(txtstr_Utf8BytesToString, txt_Count + 1, 1) = VBA.ChrW$(&HD800& + (txt_Code \ &H400))
+            Mid$(txtstr_Utf8BytesToString, txt_Count + 2, 1) = VBA.ChrW$(&HDC00& + (txt_Code And &H3FF))
+            txt_Count = txt_Count + 2
+        Else
+            Mid$(txtstr_Utf8BytesToString, txt_Count + 1, 1) = VBA.ChrW$(txt_Code)
+            txt_Count = txt_Count + 1
+        End If
+        txt_Index = txt_Index + 1 + txt_Extra
+    Loop
+    txtstr_Utf8BytesToString = VBA.Left$(txtstr_Utf8BytesToString, txt_Count)
 End Function
 
 #End If
@@ -596,6 +783,7 @@ End Function
 ''
 Public Sub Initialise(ByVal FilePath As String, ByVal Mode As IOMode, ByVal Format As Tristate)
 #If Mac Or Not UseScriptingTextStreamIfAvailable Then
+    If Format = Tristate.TristateUseDefault Then Format = Tristate.TristateFalse ' Native behaviour: system default is ANSI.
     This.FileID = VBA.FreeFile
     This.Mode = Mode
     This.Format = Format
@@ -606,7 +794,7 @@ Public Sub Initialise(ByVal FilePath As String, ByVal Mode As IOMode, ByVal Form
     Case IOMode.ForWriting
         Open FilePath For Output As #This.FileID: Close #This.FileID ' Open then close file, to erase current content.
         Open FilePath For Binary Access Write As #This.FileID
-        ' Write BOM if Unicode format.
+        ' Write BOM if Unicode (UTF-16) format. UTF-8 is written without a BOM.
         If This.Format = TristateTrue Then
             Dim txt_BOM(0 To 1) As Byte
             txt_BOM(0) = 255: txt_BOM(1) = 254
@@ -618,14 +806,11 @@ Public Sub Initialise(ByVal FilePath As String, ByVal Mode As IOMode, ByVal Form
         Open FilePath For Binary Access Read As #This.FileID
         If Not VBA.LOF(This.FileID) = 0 Then ReDim txt_Bytes(1 To VBA.LOF(This.FileID))
         Get #This.FileID, 1, txt_Bytes
-        ' Split bytes into lines, removing BOM if Unicode format.
-        If This.Format = TristateTrue Then
-            txtstr_BytesToLineBytes txtstr_RemoveBOM(txt_Bytes), This.FileLines
-        Else
-            txtstr_BytesToLineBytes txt_Bytes, This.FileLines
-        End If
+        ' Split bytes into lines, removing BOM if present (UTF-16 / UTF-8 formats only).
+        txtstr_BytesToLineBytes txtstr_RemoveBOM(txt_Bytes), This.FileLines
     End Select
 #Else
+    If Format = TristateUtf8 Then Err.Raise 5, "TextStream", "TristateUtf8 is not supported by Scripting.TextStream. Set UseScriptingTextStreamIfAvailable = False."
     Dim txtstr_FSO As Object
     Set txtstr_FSO = CreateObject("Scripting.FileSystemObject")
     Set This.TextStream = txtstr_FSO.OpenTextFile(FilePath, Mode, True, Format)
