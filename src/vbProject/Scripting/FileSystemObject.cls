@@ -68,6 +68,7 @@ Public Enum Tristate
     TristateMixed = -2
     TristateFalse = 0
     TristateTrue = -1
+    TristateUtf8 = 65001 ' Not supported when using Scripting.TextStream.
 End Enum
 
 'Public Enum FileAttribute
@@ -601,6 +602,7 @@ Public Function OpenTextFile(ByVal FileName As String, Optional ByVal Mode As IO
     fso_TextStream.Initialise FileName, Mode, Format
     Set OpenTextFile = fso_TextStream
 #Else
+    If Format = TristateUtf8 Then Err.Raise 5, "FileSystemObject", "TristateUtf8 is not supported by Scripting.FileSystemObject. Set UseScriptingFileSystemObjectIfAvailable = False."
     Set OpenTextFile = This.FileSystemObject.OpenTextFile(FileName, Mode, Create, Format)
 #End If
 End Function
