@@ -783,6 +783,7 @@ End Function
 ''
 Public Sub Initialise(ByVal FilePath As String, ByVal Mode As IOMode, ByVal Format As Tristate)
 #If Mac Or Not UseScriptingTextStreamIfAvailable Then
+    If Format = Tristate.TristateUseDefault Then Format = Tristate.TristateFalse ' Native behaviour: system default is ANSI.
     This.FileID = VBA.FreeFile
     This.Mode = Mode
     This.Format = Format
