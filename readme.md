@@ -27,8 +27,7 @@ To easily include VBA-Scripting in any VBA project, use VBA-Git to build the tar
 ```
 "VBA-Scripting": {
     "git": "https://github.com/VBA-Tools-v2/VBA-Scripting",
-    "tag": "v0.2.2",
-    "key": "{readonly personal access token}"
+    "tag": "v0.2.2"
 }
 ```
 
